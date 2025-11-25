@@ -1,0 +1,734 @@
+---
+title: 'SOW12 Milestone 1: Modeling Expanded Age Cohort and Auxilliary Interventions
+  for STH in Kenya and India'
+author: "Collins Okoyo"
+date: "May 17, 2024"
+output: html_document
+---
+
+# Setting working directory
+```{r}
+setwd("/Users/mac/Library/CloudStorage/OneDrive-Personal/EvidenceAction Program/Year 12/Deliverables/Milestone1 - Modeling Multiple Geographies/Model analysis")
+```
+
+## Loading the required packages
+```{r, warning=FALSE, message=FALSE}
+library(readxl)
+library(deSolve)
+library(ggplot2)
+library(tidyr)
+library(tidyverse)
+library(ggpubr)
+theme_set(theme_pubr())
+```
+
+-----------------------------------------------------------------------------
+
+###########################################################
+# 1. Prevalence trend from the actual nsbdp data
+###########################################################
+
+## Loading the required dataset
+```{r message=FALSE, warning=FALSE}
+# Load the dataset
+eval_surveys_longf <- read_excel("/Users/mac/Library/CloudStorage/OneDrive-Personal/EvidenceAction Program/Year 12/Deliverables/Milestone1 - Modeling Multiple Geographies/Actual prevalence trend/nsbdp_prevalence_trend.xlsx", sheet = "eval_surveys_longf")
+
+# Attach the dataset
+attach(eval_surveys_longf)
+```
+
+## Plotting the trend of evaluation points (smooth trend)
+```{r}
+p1 = ggplot(data = eval_surveys_longf, aes(x=as.factor(survey), y=prev_sth, group=Host))+
+  geom_line(aes(linetype=Host, color=Host))+
+  geom_point(stat = "identity", colour = "black", size = 2)+
+  ylim(0,40)+
+  labs(subtitle = "", x="Year of evaluation", y="Prevalence (%)")+
+  theme_classic()+
+  geom_hline(yintercept = 2, linetype="dashed", color="black")
+p1
+```
+
+-----------------------------------------------------------------------------
+
+###########################################################
+# 2. Modelling prevalence
+###########################################################
+
+## The ODE model equations
+\begin{equation}
+\frac{dP_{p_{i}}}{dt} = \beta_{p_{i}}((1-\phi_{i})(1-\psi_{i}))L_{i}-(\mu_{i}+c_{p_{i}})[(1-P_{p})^{-1/k}-1]k\\
+\frac{dP_{s_{i}}}{dt} = \beta_{s_{i}}((1-\phi_{i})(1-\psi_{i}))L_{i}-(\mu_{i}+c_{s_{i}})[(1-P_{s})^{-1/k}-1]k\\
+\frac{dP_{a_{i}}}{dt} = \beta_{a_{i}}((1-\phi_{i})(1-\psi_{i}))L_{i}-(\mu_{i}+c_{a_{i}})[(1-P_{a})^{-1/k}-1]k\\
+\frac{dP_{A_{i}}}{dt} = \beta_{A_{i}}((1-\phi_{i})(1-\psi_{i}))L_{i}-(\mu_{i}+c_{A_{i}})[(1-P_{A})^{-1/k}-1]k
+\end{equation}
+
+## Formulating the model functions
+```{r}
+# 1. Mean egg production rate (per worm) in terms of prevalence
+f_fn_pw <- function(P,k,gma)
+{
+  1/(1+((1-exp(-gma))*(((1-P)^(-1/k))-1)))^(k+1)
+}
+# 2. Mean egg production rate (per host) in terms of prevalence
+f_fn_ph <- function(P,k,gma)
+{
+  ((((1-P)^(-1/k))-1)*k)*f_fn_pw(P,k,gma)
+}
+# 3. Mating probability function in terms of prevalence
+q_fn <- function(P,k,gma)
+{
+  1-((1+((1-exp(-gma))*(((1-P)^(-1/k))-1)))/(1+((1/2)*(2-exp(-gma))*(((1-P)^(-1/k))-1))))^(k+1)
+}
+# 4. Sexual reproduction function in terms of prevalence
+F_fn <- function(P,k,gma)
+{
+  f_fn_ph(P,k,gma)*q_fn(P,k,gma)  
+}
+# 5. Prevalence functions:
+pp <- function(Pp,k)
+{
+  (((1-Pp)^(-1/k))-1)*k
+}
+ps <- function(Ps,k)
+{
+  (((1-Ps)^(-1/k))-1)*k
+}
+pa <- function(Pa,k)
+{
+  (((1-Pa)^(-1/k))-1)*k
+}
+pA <- function(PA,k)
+{
+  (((1-PA)^(-1/k))-1)*k
+}
+# 6. Functions defining treatment effect
+cp <- function(gp,h,tau){
+  (-log(1-(gp*h)))/tau
+}
+
+cs <- function(gs,h,tau){
+  (-log(1-(gs*h)))/tau
+}
+
+ca <- function(ga,h,tau){
+  (-log(1-(ga*h)))/tau
+}
+
+cA <- function(gA,h,tau){
+  (-log(1-(gA*h)))/tau
+}
+```
+
+## Formulating the model equations
+```{r}
+# Model equations:
+modelv5_prev <- function(t, y, par5){
+  with(as.list(c(y, par5)),{
+    # extract state variables
+    Pp <- y[1]
+    Ps <- y[2]
+    Pa <- y[3]
+    PA <- y[4]
+    L  <- y[5]
+    # extract parameters
+    betap     <- par5[1]
+    betas     <- par5[2]
+    betaa     <- par5[3]
+    betaA     <- par5[4]
+    mu        <- par5[5]
+    muL       <- par5[6]
+    np        <- par5[7]
+    ns        <- par5[8]
+    na        <- par5[9]
+    nA        <- par5[10]
+    lambdap   <- par5[11]
+    lambdas   <- par5[12]
+    lambdaa   <- par5[13]
+    lambdaA   <- par5[14]
+    k         <- par5[15]
+    gma       <- par5[16]
+    gp        <- par5[17]
+    gs        <- par5[18]
+    ga        <- par5[19]
+    gA        <- par5[20]
+    h         <- par5[21]
+    tau       <- par5[22]
+    phi       <- par5[23]
+    psi       <- par5[24]
+    # combine into single vector
+    dydt <- vector(length = 5)
+    
+    dydt[1] <- betap*((1-phi)*(1-psi))*L-(mu+(cp(gp,h,tau)))*pp(Pp,k)
+    dydt[2] <- betas*((1-phi)*(1-psi))*L-(mu+(cs(gs,h,tau)))*ps(Ps,k)
+    dydt[3] <- betaa*((1-phi)*(1-psi))*L-(mu+(ca(ga,h,tau)))*pa(Pa,k)
+    dydt[4] <- betaA*((1-phi)*(1-psi))*L-(mu+(cA(gA,h,tau)))*pA(PA,k)
+    dydt[5] <- ((1-phi)*(1-psi))*((F_fn(Pp,k,gma) * np * lambdap) +
+                  (F_fn(Ps,k,gma) * ns * lambdas) +
+                  (F_fn(Pa,k,gma) * na * lambdaa) + 
+                  (F_fn(PA,k,gma) * nA * lambdaA)) -
+      (muL + ((1-phi)*(1-psi))*(betap*np + betas*ns + betaa*na + betaA*nA))*L
+    # return result as a list
+    return(list(dydt))
+  })
+}
+```
+
+################################################################################
+## Solving the model when no intervention is assumed
+```{r}
+# Model initial values:
+IV5 <- c(Pp=0.40, Ps=0.40, Pa=0.40, PA=0.40, L=1.00)
+
+# Model parameter values (typical for Ascaris lumbricoides):
+par5   <-c(betap     <- 0.52,
+           betas     <- 0.78,
+           betaa     <- 0.70,
+           betaA     <- 0.58,
+           mu        <- 1.20,
+           muL       <- 84/365, 
+           np        <- 0.127,
+           ns        <- 0.244,
+           na        <- 0.115,
+           nA        <- 0.514,
+           lambdap   <- 2.50,
+           lambdas   <- 4.60, 
+           lambdaa   <- 3.92,
+           lambdaA   <- 3.80,
+           k         <- 0.65,
+           gma       <- 0.0023,
+           gp        <- 0.00,
+           gs        <- 0.00,
+           ga        <- 0.00,
+           gA        <- 0.00,
+           h         <- 0.00,
+           tau       <- 12/12,
+           phi       <- 0.00,
+           psi       <- 0.00)
+
+# Model time period:
+t <- seq(0,20,0.1)
+
+## Solving model equations using numerical methods
+out <- ode(
+  y = IV5,
+  times = t,
+  func = modelv5_prev,
+  parms = par5
+)
+
+## Plotting the output
+out1 = as.data.frame(out)
+
+Fig1_out1 <- gather(out1, key = "Host", value = "variable", c("Pp", "Ps", "Pa", "PA"))
+Fig2 <- ggplot(Fig1_out1, aes(x=time, y=variable, group=Host, colour=Host))+
+  geom_line(size=1)+
+  xlim(0,20)+
+  ylim(0,1)+
+  theme_classic()+
+  geom_hline(yintercept = 0.02, linetype="dashed", color="black")+
+  labs(subtitle="", x="Time (in years) since first treatment",y="Prevalence")+
+  scale_colour_manual("",
+                      values = c("green", "red", "blue", "grey"),
+                      breaks = c("Pp", "Ps", "Pa", "PA"),
+                      labels = c("PSAC", "SAC", "Adolescents", "Adults"))
+Fig2
+```
+
+################################################################################
+## Solving the model when MDA intervention is assumed for SAC only
+```{r}
+# Model initial values:
+IV5 <- c(Pp=0.40, Ps=0.40, Pa=0.40, PA=0.40, L=1.00)
+
+# Model parameter values (typical for Ascaris lumbricoides):
+par5   <-c(betap     <- 0.52,
+           betas     <- 0.78,
+           betaa     <- 0.70,
+           betaA     <- 0.58,
+           mu        <- 1.20,
+           muL       <- 84/365, 
+           np        <- 0.127,
+           ns        <- 0.244,
+           na        <- 0.115,
+           nA        <- 0.514,
+           lambdap   <- 2.50,
+           lambdas   <- 4.60, 
+           lambdaa   <- 3.92,
+           lambdaA   <- 3.80,
+           k         <- 0.65,
+           gma       <- 0.0023,
+           gp        <- 0.00,
+           gs        <- 0.75,
+           ga        <- 0.00,
+           gA        <- 0.00,
+           h         <- 0.80,
+           tau       <- 12/12,
+           phi       <- 0.00,
+           psi       <- 0.00)
+
+# Model time period:
+t <- seq(0,20,0.1)
+
+## Solving model equations using numerical methods
+out <- ode(
+  y = IV5,
+  times = t,
+  func = modelv5_prev,
+  parms = par5
+)
+
+## Plotting the output
+out2 = as.data.frame(out)
+
+Fig1_out1 <- gather(out2, key = "Host", value = "variable", c("Pp", "Ps", "Pa", "PA"))
+Fig3 <- ggplot(Fig1_out1, aes(x=time, y=variable, group=Host, colour=Host))+
+  geom_line(size=1)+
+  xlim(0,20)+
+  ylim(0,1)+
+  theme_classic()+
+  geom_hline(yintercept = 0.02, linetype="dashed", color="black")+
+  labs(subtitle="A) Annual MDA to SAC only (Current Situation)", x="Time (in years) since first treatment",y="Prevalence")+
+  scale_colour_manual("",
+                      values = c("green", "red", "blue", "grey"),
+                      breaks = c("Pp", "Ps", "Pa", "PA"),
+                      labels = c("PSAC", "SAC", "Adolescents", "Adults"))
+Fig3
+```
+
+## Solving the model when MDA intervention is assumed for PSAC and SAC only
+```{r}
+# Model initial values:
+IV5 <- c(Pp=0.40, Ps=0.40, Pa=0.40, PA=0.40, L=1.00)
+
+# Model parameter values (typical for Ascaris lumbricoides):
+par5   <-c(betap     <- 0.52,
+           betas     <- 0.78,
+           betaa     <- 0.70,
+           betaA     <- 0.58,
+           mu        <- 1.20,
+           muL       <- 84/365, 
+           np        <- 0.127,
+           ns        <- 0.244,
+           na        <- 0.115,
+           nA        <- 0.514,
+           lambdap   <- 2.50,
+           lambdas   <- 4.60, 
+           lambdaa   <- 3.92,
+           lambdaA   <- 3.80,
+           k         <- 0.65,
+           gma       <- 0.0023,
+           gp        <- 0.75,
+           gs        <- 0.75,
+           ga        <- 0.00,
+           gA        <- 0.00,
+           h         <- 0.80,
+           tau       <- 12/12,
+           phi       <- 0.00,
+           psi       <- 0.00)
+
+# Model time period:
+t <- seq(0,20,0.1)
+
+## Solving model equations using numerical methods
+out <- ode(
+  y = IV5,
+  times = t,
+  func = modelv5_prev,
+  parms = par5
+)
+
+## Plotting the output
+out3 = as.data.frame(out)
+
+Fig1_out1 <- gather(out3, key = "Host", value = "variable", c("Pp", "Ps", "Pa", "PA"))
+Fig4 <- ggplot(Fig1_out1, aes(x=time, y=variable, group=Host, colour=Host))+
+  geom_line(size=1)+
+  xlim(0,20)+
+  ylim(0,1)+
+  theme_classic()+
+  geom_hline(yintercept = 0.02, linetype="dashed", color="black")+
+  labs(subtitle="B) Annual MDA to PSAC and SAC only", x="Time (in years) since first treatment",y="Prevalence")+
+  scale_colour_manual("",
+                      values = c("green", "red", "blue", "grey"),
+                      breaks = c("Pp", "Ps", "Pa", "PA"),
+                      labels = c("PSAC", "SAC", "Adolescents", "Adults"))
+Fig4
+```
+
+## Solving the model when MDA intervention is assumed for PSAC, SAC and Adolescents
+```{r}
+# Model initial values:
+IV5 <- c(Pp=0.40, Ps=0.40, Pa=0.40, PA=0.40, L=1.00)
+
+# Model parameter values (typical for Ascaris lumbricoides):
+par5   <-c(betap     <- 0.52,
+           betas     <- 0.78,
+           betaa     <- 0.70,
+           betaA     <- 0.58,
+           mu        <- 1.20,
+           muL       <- 84/365, 
+           np        <- 0.127,
+           ns        <- 0.244,
+           na        <- 0.115,
+           nA        <- 0.514,
+           lambdap   <- 2.50,
+           lambdas   <- 4.60, 
+           lambdaa   <- 3.92,
+           lambdaA   <- 3.80,
+           k         <- 0.65,
+           gma       <- 0.0023,
+           gp        <- 0.75,
+           gs        <- 0.75,
+           ga        <- 0.75,
+           gA        <- 0.00,
+           h         <- 0.80,
+           tau       <- 12/12,
+           phi       <- 0.00,
+           psi       <- 0.00)
+
+# Model time period:
+t <- seq(0,20,0.1)
+
+## Solving model equations using numerical methods
+out <- ode(
+  y = IV5,
+  times = t,
+  func = modelv5_prev,
+  parms = par5
+)
+
+## Plotting the output
+out4 = as.data.frame(out)
+
+Fig1_out1 <- gather(out4, key = "Host", value = "variable", c("Pp", "Ps", "Pa", "PA"))
+Fig5 <- ggplot(Fig1_out1, aes(x=time, y=variable, group=Host, colour=Host))+
+  geom_line(size=1)+
+  xlim(0,20)+
+  ylim(0,1)+
+  theme_classic()+
+  geom_hline(yintercept = 0.02, linetype="dashed", color="black")+
+  labs(subtitle="C) Annual MDA to PSAC, SAC and Adolescents", x="Time (in years) since first treatment",y="Prevalence")+
+  scale_colour_manual("",
+                      values = c("green", "red", "blue", "grey"),
+                      breaks = c("Pp", "Ps", "Pa", "PA"),
+                      labels = c("PSAC", "SAC", "Adolescents", "Adults"))
+Fig5
+```
+
+## Solving the model when MDA intervention is assumed for PSAC, SAC, Adolescents and Adults* (community wide)
+```{r}
+# Model initial values:
+IV5 <- c(Pp=0.40, Ps=0.40, Pa=0.40, PA=0.40, L=1.00)
+
+# Model parameter values (typical for Ascaris lumbricoides):
+par5   <-c(betap     <- 0.52,
+           betas     <- 0.78,
+           betaa     <- 0.70,
+           betaA     <- 0.58,
+           mu        <- 1.20,
+           muL       <- 84/365, 
+           np        <- 0.127,
+           ns        <- 0.244,
+           na        <- 0.115,
+           nA        <- 0.514,
+           lambdap   <- 2.50,
+           lambdas   <- 4.60, 
+           lambdaa   <- 3.92,
+           lambdaA   <- 3.80,
+           k         <- 0.65,
+           gma       <- 0.0023,
+           gp        <- 0.75,
+           gs        <- 0.75,
+           ga        <- 0.75,
+           gA        <- 0.75,
+           h         <- 0.80,
+           tau       <- 12/12,
+           phi       <- 0.00,
+           psi       <- 0.00)
+
+# Model time period:
+t <- seq(0,20,0.1)
+
+## Solving model equations using numerical methods
+out <- ode(
+  y = IV5,
+  times = t,
+  func = modelv5_prev,
+  parms = par5
+)
+
+## Plotting the output
+out5 = as.data.frame(out)
+
+Fig1_out1 <- gather(out5, key = "Host", value = "variable", c("Pp", "Ps", "Pa", "PA"))
+Fig6 <- ggplot(Fig1_out1, aes(x=time, y=variable, group=Host, colour=Host))+
+  geom_line(size=1)+
+  xlim(0,20)+
+  ylim(0,1)+
+  theme_classic()+
+  geom_hline(yintercept = 0.02, linetype="dashed", color="black")+
+  labs(subtitle="D) Annual MDA to PSAC, SAC, Adolescents and Adults*", x="Time (in years) since first treatment",y="Prevalence")+
+  scale_colour_manual("",
+                      values = c("green", "red", "blue", "grey"),
+                      breaks = c("Pp", "Ps", "Pa", "PA"),
+                      labels = c("PSAC", "SAC", "Adolescents", "Adults"))
+Fig6
+```
+
+## All MDA plots in a single output 
+```{r}
+library(ggpubr)
+Fig22 <- ggarrange(Fig3, Fig4, Fig5, Fig6, 
+          ncol = 2, nrow = 2)
+Fig22
+```
+
+################################################################################
+## Solving the model when MDA + (WASH and HE) interventions are assumed for SAC only
+```{r}
+# Model initial values:
+IV5 <- c(Pp=0.40, Ps=0.40, Pa=0.40, PA=0.40, L=1.00)
+
+# Model parameter values (typical for Ascaris lumbricoides):
+par5   <-c(betap     <- 0.52,
+           betas     <- 0.78,
+           betaa     <- 0.70,
+           betaA     <- 0.58,
+           mu        <- 1.20,
+           muL       <- 84/365, 
+           np        <- 0.127,
+           ns        <- 0.244,
+           na        <- 0.115,
+           nA        <- 0.514,
+           lambdap   <- 2.50,
+           lambdas   <- 4.60, 
+           lambdaa   <- 3.92,
+           lambdaA   <- 3.80,
+           k         <- 0.65,
+           gma       <- 0.0023,
+           gp        <- 0.00,
+           gs        <- 0.75,
+           ga        <- 0.00,
+           gA        <- 0.00,
+           h         <- 0.80,
+           tau       <- 12/12,
+           phi       <- 0.75,
+           psi       <- 0.75)
+
+# Model time period:
+t <- seq(0,20,0.1)
+
+## Solving model equations using numerical methods
+out <- ode(
+  y = IV5,
+  times = t,
+  func = modelv5_prev,
+  parms = par5
+)
+
+## Plotting the output
+out6 = as.data.frame(out)
+
+Fig1_out1 <- gather(out6, key = "Host", value = "variable", c("Pp", "Ps", "Pa", "PA"))
+Fig7 <- ggplot(Fig1_out1, aes(x=time, y=variable, group=Host, colour=Host))+
+  geom_line(size=1)+
+  xlim(0,20)+
+  ylim(0,1)+
+  theme_classic()+
+  geom_hline(yintercept = 0.02, linetype="dashed", color="black")+
+  labs(subtitle="A) Annual MDA plus WASH and HE to SAC only", x="Time (in years) since first treatment",y="Prevalence")+
+  scale_colour_manual("",
+                      values = c("green", "red", "blue", "grey"),
+                      breaks = c("Pp", "Ps", "Pa", "PA"),
+                      labels = c("PSAC", "SAC", "Adolescents", "Adults"))
+Fig7
+```
+
+## Solving the model when MDA + (WASH and HE) interventions are assumed for PSAC and SAC only
+```{r}
+# Model initial values:
+IV5 <- c(Pp=0.40, Ps=0.40, Pa=0.40, PA=0.40, L=1.00)
+
+# Model parameter values (typical for Ascaris lumbricoides):
+par5   <-c(betap     <- 0.52,
+           betas     <- 0.78,
+           betaa     <- 0.70,
+           betaA     <- 0.58,
+           mu        <- 1.20,
+           muL       <- 84/365, 
+           np        <- 0.127,
+           ns        <- 0.244,
+           na        <- 0.115,
+           nA        <- 0.514,
+           lambdap   <- 2.50,
+           lambdas   <- 4.60, 
+           lambdaa   <- 3.92,
+           lambdaA   <- 3.80,
+           k         <- 0.65,
+           gma       <- 0.0023,
+           gp        <- 0.75,
+           gs        <- 0.75,
+           ga        <- 0.00,
+           gA        <- 0.00,
+           h         <- 0.80,
+           tau       <- 12/12,
+           phi       <- 0.75,
+           psi       <- 0.75)
+
+# Model time period:
+t <- seq(0,20,0.1)
+
+## Solving model equations using numerical methods
+out <- ode(
+  y = IV5,
+  times = t,
+  func = modelv5_prev,
+  parms = par5
+)
+
+## Plotting the output
+out7 = as.data.frame(out)
+
+Fig1_out1 <- gather(out7, key = "Host", value = "variable", c("Pp", "Ps", "Pa", "PA"))
+Fig8 <- ggplot(Fig1_out1, aes(x=time, y=variable, group=Host, colour=Host))+
+  geom_line(size=1)+
+  xlim(0,20)+
+  ylim(0,1)+
+  theme_classic()+
+  geom_hline(yintercept = 0.02, linetype="dashed", color="black")+
+  labs(subtitle="B) Annual MDA plus WASH and HE to PSAC and SAC only", x="Time (in years) since first treatment",y="Prevalence")+
+  scale_colour_manual("",
+                      values = c("green", "red", "blue", "grey"),
+                      breaks = c("Pp", "Ps", "Pa", "PA"),
+                      labels = c("PSAC", "SAC", "Adolescents", "Adults"))
+Fig8
+```
+
+## Solving the model when MDA + (WASH and HE) interventions are assumed for PSAC, SAC and Adolescents
+```{r}
+# Model initial values:
+IV5 <- c(Pp=0.40, Ps=0.40, Pa=0.40, PA=0.40, L=1.00)
+
+# Model parameter values (typical for Ascaris lumbricoides):
+par5   <-c(betap     <- 0.52,
+           betas     <- 0.78,
+           betaa     <- 0.70,
+           betaA     <- 0.58,
+           mu        <- 1.20,
+           muL       <- 84/365, 
+           np        <- 0.127,
+           ns        <- 0.244,
+           na        <- 0.115,
+           nA        <- 0.514,
+           lambdap   <- 2.50,
+           lambdas   <- 4.60, 
+           lambdaa   <- 3.92,
+           lambdaA   <- 3.80,
+           k         <- 0.65,
+           gma       <- 0.0023,
+           gp        <- 0.75,
+           gs        <- 0.75,
+           ga        <- 0.75,
+           gA        <- 0.00,
+           h         <- 0.80,
+           tau       <- 12/12,
+           phi       <- 0.75,
+           psi       <- 0.75)
+
+# Model time period:
+t <- seq(0,20,0.1)
+
+## Solving model equations using numerical methods
+out <- ode(
+  y = IV5,
+  times = t,
+  func = modelv5_prev,
+  parms = par5
+)
+
+## Plotting the output
+out8 = as.data.frame(out)
+
+Fig1_out1 <- gather(out8, key = "Host", value = "variable", c("Pp", "Ps", "Pa", "PA"))
+Fig9 <- ggplot(Fig1_out1, aes(x=time, y=variable, group=Host, colour=Host))+
+  geom_line(size=1)+
+  xlim(0,20)+
+  ylim(0,1)+
+  theme_classic()+
+  geom_hline(yintercept = 0.02, linetype="dashed", color="black")+
+  labs(subtitle="C) Annual MDA plus WASH and HE to PSAC, SAC and Adolescents", x="Time (in years) since first treatment",y="Prevalence")+
+  scale_colour_manual("",
+                      values = c("green", "red", "blue", "grey"),
+                      breaks = c("Pp", "Ps", "Pa", "PA"),
+                      labels = c("PSAC", "SAC", "Adolescents", "Adults"))
+Fig9
+```
+
+## Solving the model when MDA + (WASH and HE) interventions are assumed for PSAC, SAC, Adolescents and Adults* (community wide)
+```{r}
+# Model initial values:
+IV5 <- c(Pp=0.40, Ps=0.40, Pa=0.40, PA=0.40, L=1.00)
+
+# Model parameter values (typical for Ascaris lumbricoides):
+par5   <-c(betap     <- 0.52,
+           betas     <- 0.78,
+           betaa     <- 0.70,
+           betaA     <- 0.58,
+           mu        <- 1.20,
+           muL       <- 84/365, 
+           np        <- 0.127,
+           ns        <- 0.244,
+           na        <- 0.115,
+           nA        <- 0.514,
+           lambdap   <- 2.50,
+           lambdas   <- 4.60, 
+           lambdaa   <- 3.92,
+           lambdaA   <- 3.80,
+           k         <- 0.65,
+           gma       <- 0.0023,
+           gp        <- 0.75,
+           gs        <- 0.75,
+           ga        <- 0.75,
+           gA        <- 0.75,
+           h         <- 0.80,
+           tau       <- 12/12,
+           phi       <- 0.75,
+           psi       <- 0.75)
+
+# Model time period:
+t <- seq(0,20,0.1)
+
+## Solving model equations using numerical methods
+out <- ode(
+  y = IV5,
+  times = t,
+  func = modelv5_prev,
+  parms = par5
+)
+
+## Plotting the output
+out9 = as.data.frame(out)
+
+Fig1_out1 <- gather(out9, key = "Host", value = "variable", c("Pp", "Ps", "Pa", "PA"))
+Fig10 <- ggplot(Fig1_out1, aes(x=time, y=variable, group=Host, colour=Host))+
+  geom_line(size=1)+
+  xlim(0,20)+
+  ylim(0,1)+
+  theme_classic()+
+  geom_hline(yintercept = 0.02, linetype="dashed", color="black")+
+  labs(subtitle="D) Annual MDA plus WASH and HE to PSAC, SAC, Adolescents and Adults*", x="Time (in years) since first treatment",y="Prevalence")+
+  scale_colour_manual("",
+                      values = c("green", "red", "blue", "grey"),
+                      breaks = c("Pp", "Ps", "Pa", "PA"),
+                      labels = c("PSAC", "SAC", "Adolescents", "Adults"))
+Fig10
+```
+
+## All MDA plots in a single output 
+```{r}
+library(ggpubr)
+Fig33 <- ggarrange(Fig7, Fig8, Fig9, Fig10, 
+          ncol = 2, nrow = 2)
+Fig33
+```
